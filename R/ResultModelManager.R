@@ -20,6 +20,7 @@
 #' @import DatabaseConnector
 #' @import R6
 #' @importFrom rlang .data
+#' @importFrom rlang "%||%"
 NULL
 
 # Add custom assertions

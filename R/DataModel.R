@@ -1093,6 +1093,25 @@ csvToYaml <- function(csvFilepath,
         col$description <- tblSpec$description[i]
       }
 
+      # Preserve any additional columns from the CSV that are not explicitly
+      # modelled above. This keeps package-specific fields (e.g. CohortDiagnostics'
+      # is_vocabulary_table, never_incremental) from being silently dropped, and
+      # future-proofs the migration against new specification columns. Keys are
+      # normalized to snake_case to match the YAML convention used elsewhere.
+      mappedCols <- c(
+        "tableName", "columnName", "dataType", "primaryKey", "optional",
+        "isRequired", "minCellCount", "emptyIsNa", "description"
+      )
+      extraCols <- setdiff(colnames(tblSpec), mappedCols)
+      for (ec in extraCols) {
+        val <- tblSpec[[ec]][i]
+        if (length(val) == 1 && !is.na(val)) {
+          snakeKey <- gsub("([a-z0-9])([A-Z])", "\\1_\\2", ec)
+          snakeKey <- tolower(snakeKey)
+          col[[snakeKey]] <- val
+        }
+      }
+
       columns[[i]] <- col
     }
 
