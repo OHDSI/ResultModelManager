@@ -1022,6 +1022,22 @@ checkSpecificationColumns <- function(columnNames) {
           references = colReferences,
           description = col$description %||% .yamlColDefaults$description
         )
+
+        # Preserve any additional per-column properties so package specific
+        # flags survive the round trip (e.g. CohortDiagnostics'
+        # is_vocabulary_table and never_incremental). Keys are converted from
+        # snake_case to camelCase to match the specification column naming.
+        handledKeys <- c(
+          "name", "type", "primary_key", "nullable", "optional", "required",
+          "min_cell_count", "empty_is_na", "references", "description"
+        )
+        extraKeys <- setdiff(names(col), handledKeys)
+        for (key in extraKeys) {
+          value <- col[[key]]
+          if (is.null(value) || length(value) != 1) next
+          row[[SqlRender::snakeCaseToCamelCase(key)]] <- as.character(value)
+        }
+
         rows[[length(rows) + 1]] <- row
       }
     }
