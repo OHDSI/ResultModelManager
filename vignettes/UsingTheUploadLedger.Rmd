@@ -175,6 +175,76 @@ are reported as `skipped`, and files that would be inserted as `pending`:
 summary <- manager$upload("path/to/export", statusOnly = TRUE)
 ```
 
+# Partitioning large result tables
+
+Some result tables grow very large - one row per analysis, outcome and target
+cohort per database adds up quickly. On PostgreSQL these tables can be
+partitioned, and `ResultModelManager` creates missing partitions automatically
+during an upload.
+
+Partitioning is declared in the `platforms` block of the YAML schema:
+
+```yaml
+platforms:
+  postgresql:
+    namespace:
+      scc:
+        tables:
+          scc_result:
+            partition_by: LIST (database_id)
+            sub_partition_by: LIST (analysis_id)
+```
+
+Two levels are supported. `partition_by` partitions the table itself, and the
+optional `sub_partition_by` partitions each of those partitions again, which
+matches a site then analysis hierarchy.
+
+When `uploadResults` inserts a chunk of rows it reads the partition key values
+present in that chunk and creates any missing partitions first. This is what
+makes it safe to declare a partitioned table up front: without it, PostgreSQL
+rejects inserts into a partition parent that has no matching child with
+`no partition of relation found for row`.
+
+```{r, eval=FALSE}
+# Creates scc_result_p_database_id_SYNPUF1 (and its analysis sub-partitions)
+# the first time rows for that database are uploaded
+uploadResults(
+  connectionDetails = connectionDetails,
+  schema = "results",
+  resultsFolder = "path/to/export",
+  specifications = getResultsDataModelSpecifications()
+)
+```
+
+Partition names are derived from the parent table and the column value, so
+repeated uploads reuse the existing partitions rather than creating duplicates.
+
+## Constraints
+
+* Partitioning applies to **PostgreSQL only**. Other platforms ignore the
+  `platforms` block and create plain tables.
+* Only `RANGE` and `LIST` strategies are supported. `HASH` is rejected, because
+  a hash partition cannot be created for a single value.
+* Only single column `LIST` partitions are created on demand. `RANGE` bounds
+  cannot be inferred from the data, so those partitions must be created up
+  front through the schema.
+* The partition key must be part of the table's primary key. PostgreSQL
+  requires this, and `generateSqlSchema` raises an error if it does not hold
+  rather than producing a table that later fails on insert.
+
+The partitions can also be managed directly:
+
+```{r, eval=FALSE}
+ensurePartition(
+  connection = connection,
+  schema = "results",
+  tableName = "scc_result",
+  column = "database_id",
+  value = "SYNPUF1",
+  subPartitionBy = "LIST (analysis_id)"
+)
+```
+
 # How failures are handled
 
 Failures are isolated to the file that caused them. An error inserting one file
