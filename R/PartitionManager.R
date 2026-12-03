@@ -14,6 +14,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+#' Build a partition table name
+#' @keywords internal
+#' @noRd
+.partitionTableName <- function(tableName, column, value) {
+  paste0(tableName, "_p_", .partitionNameValue(column), "_", .partitionNameValue(value))
+}
+
 #' Sanitise a value for use in a partition table name
 #' @keywords internal
 #' @noRd
@@ -122,9 +129,7 @@ ensurePartition <- function(connection,
     stop("Automatic partition creation is only supported on PostgreSQL")
   }
 
-  partitionName <- paste0(
-    tableName, "_p_", .partitionNameValue(column), "_", .partitionNameValue(value)
-  )
+  partitionName <- .partitionTableName(tableName, column, value)
 
   exists <- DatabaseConnector::existsTable(
     connection = connection,
@@ -210,26 +215,47 @@ ensurePartitionsForChunk <- function(connection,
   values <- unique(chunk[[chunkColumn]])
   values <- values[!is.na(values)]
 
+  # Work out the second level columns once
+  subColumn <- NULL
+  if (!is.null(subPartitionBy)) {
+    subDefinition <- parsePartitionDefinition(subPartitionBy)
+    subColumns <- tolower(subDefinition$columns)
+    if (length(subColumns) == 1 && subColumns[1] %in% tolower(colnames(chunk))) {
+      subColumn <- colnames(chunk)[tolower(colnames(chunk)) == subColumns[1]][1]
+    }
+  }
+
   created <- character(0)
   for (value in values) {
-    subValues <- NULL
-    if (!is.null(subPartitionBy)) {
-      subColumns <- tolower(parsePartitionDefinition(subPartitionBy)$columns)
-      if (length(subColumns) == 1 && subColumns[1] %in% tolower(colnames(chunk))) {
-        subValues <- value
-      }
-    }
+    # Create the first level partition. If there is a second level this
+    # partition is itself a partitioned table.
     wasCreated <- ensurePartition(
       connection = connection,
       schema = schema,
       tableName = tableName,
       column = column,
       value = value,
-      subPartitionBy = subPartitionBy,
-      subPartitionValues = subValues
+      subPartitionBy = if (!is.null(subColumn)) subPartitionBy else NULL
     )
     if (isTRUE(wasCreated)) {
       created <- c(created, as.character(value))
+    }
+
+    # Create the second level partitions for this value only, using the
+    # distinct second level values present in the rows for this partition.
+    if (!is.null(subColumn)) {
+      parentName <- .partitionTableName(tableName, column, value)
+      subValues <- unique(chunk[[subColumn]][chunk[[chunkColumn]] == value])
+      subValues <- subValues[!is.na(subValues)]
+      for (subValue in subValues) {
+        ensurePartition(
+          connection = connection,
+          schema = schema,
+          tableName = parentName,
+          column = subColumns[1],
+          value = subValue
+        )
+      }
     }
   }
 

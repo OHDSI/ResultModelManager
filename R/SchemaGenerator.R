@@ -86,10 +86,12 @@
     return("")
   }
 
+  # PostgreSQL only supports a single PARTITION BY per CREATE TABLE. Nested
+  # partitioning is expressed by making each level one partition itself a
+  # partitioned table, which happens when the partition is created (see
+  # ensurePartition), not here. sub_partition_by is therefore intentionally
+  # not emitted on the parent table.
   sql <- paste0(" PARTITION BY ", partitionBy)
-  if (!is.null(subPartitionBy)) {
-    sql <- paste0(sql, "\n  PARTITION BY ", subPartitionBy)
-  }
   return(sql)
 }
 

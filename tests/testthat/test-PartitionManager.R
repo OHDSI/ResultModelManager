@@ -114,7 +114,9 @@ test_that("generateSqlSchema emits LIST partitioning with sub-partitions", {
 
   sql <- generateSqlSchema(csvFilepath = yamlFile, platform = "postgresql")
   expect_true(grepl("PARTITION BY LIST (database_id)", sql, fixed = TRUE))
-  expect_true(grepl("PARTITION BY LIST (analysis_id)", sql, fixed = TRUE))
+  # PostgreSQL only allows one PARTITION BY per CREATE TABLE. The second level
+  # is applied when each level one partition is created, not on the parent.
+  expect_equal(length(gregexpr("PARTITION BY", sql)[[1]]), 1)
 })
 
 test_that("generateSqlSchema rejects a partition key that is not in the primary key", {
@@ -189,4 +191,11 @@ test_that("ensurePartitionsForChunk ignores RANGE partitioning (bounds not infer
     chunk = data.frame(analysis_id = c(1, 2))
   )
   expect_equal(length(created), 0)
+})
+
+test_that(".partitionTableName builds consistent names", {
+  expect_equal(
+    .partitionTableName("scc_result", "database_id", "SYNPUF1"),
+    "scc_result_p_database_id_SYNPUF1"
+  )
 })
