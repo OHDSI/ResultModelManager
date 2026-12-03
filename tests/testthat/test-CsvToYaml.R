@@ -39,13 +39,15 @@ test_that("csvToYaml preserves package-specific columns not modelled explicitly"
   expect_equal(first$name, "cohort_definition_id")
   expect_true(isTRUE(first$primary_key))
 
-  # The package-specific column is preserved (snake_cased), not dropped
+  # The package-specific column is preserved (snake_cased), not dropped.
+  # The CSV value is passed through verbatim, so it remains the literal
+  # "No" rather than being coerced to a logical.
   expect_true("is_vocabulary_table" %in% names(first))
-  expect_false(as.logical(first$is_vocabulary_table))
+  expect_equal(as.character(first$is_vocabulary_table), "No")
 
   second <- columns[[2]]
   expect_true("never_incremental" %in% names(second))
-  expect_false(as.logical(second$never_incremental))
+  expect_equal(as.character(second$never_incremental), "No")
 })
 
 test_that("csvToYaml writes primary_key FALSE explicitly for non-key columns", {

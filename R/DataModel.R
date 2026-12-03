@@ -1033,7 +1033,9 @@ csvToYaml <- function(csvFilepath,
     stop("Output file ", yamlOutputPath, " already exists. Set overwrite = TRUE to continue")
   }
 
-  spec <- loadResultsDataModelSpecifications(csvFilepath)
+  # csvToYaml is the intended entry point for CSV input, so suppress the
+  # deprecation warning emitted by loadResultsDataModelSpecifications().
+  spec <- suppressWarnings(loadResultsDataModelSpecifications(csvFilepath))
 
   tables <- list()
   for (tbl in unique(spec$tableName)) {
