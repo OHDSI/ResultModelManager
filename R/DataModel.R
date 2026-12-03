@@ -403,7 +403,8 @@ uploadChunk <- function(chunk, pos, env, specifications, resultsFolder, connecti
         tableName = env$tableName,
         partitionBy = env$partitionBy,
         subPartitionBy = env$subPartitionBy,
-        chunk = chunk
+        chunk = chunk,
+        partitionRangeSize = env$partitionRangeSize
       )
     }
 
@@ -476,15 +477,18 @@ uploadTable <- function(tableName,
     # Partitioning is only acted on for PostgreSQL; other platforms ignore it.
     env$partitionBy <- NULL
     env$subPartitionBy <- NULL
+    env$partitionRangeSize <- NULL
     if (!is.null(partitionSpecification) &&
       tableName %in% names(partitionSpecification)) {
       env$partitionBy <- partitionSpecification[[tableName]]$partition_by
       env$subPartitionBy <- partitionSpecification[[tableName]]$sub_partition_by
+      env$partitionRangeSize <- partitionSpecification[[tableName]]$partition_range_size
     }
     if (!is.null(env$partitionBy) &&
       DatabaseConnector::dbms(connection) != "postgresql") {
       env$partitionBy <- NULL
       env$subPartitionBy <- NULL
+      env$partitionRangeSize <- NULL
     }
     if (purgeSiteDataBeforeUploading && "database_id" %in% primaryKey) {
       type <- specifications |>
@@ -1057,7 +1061,8 @@ checkSpecificationColumns <- function(columnNames) {
           platform = platformName,
           namespace = nsName,
           partition_by = spec$partition_by,
-          sub_partition_by = spec$sub_partition_by
+          sub_partition_by = spec$sub_partition_by,
+          partition_range_size = spec$partition_range_size
         )
       }
     }

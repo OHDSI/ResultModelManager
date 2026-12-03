@@ -21,6 +21,28 @@
   paste0(tableName, "_p_", .partitionNameValue(column), "_", .partitionNameValue(value))
 }
 
+#' Compute a RANGE partition bucket for a value
+#' @description
+#' RANGE partitions need boundaries rather than single values. The bucket for a
+#' value is \code{floor(value / rangeSize) * rangeSize}, so 250 with a range
+#' size of 100 falls in the bucket [200, 300).
+#' @param value     Value to place
+#' @param rangeSize Width of each partition
+#' @return list(from, to) or NULL when the value cannot be bucketed
+#' @keywords internal
+#' @noRd
+.partitionRangeBucket <- function(value, rangeSize) {
+  if (!is.numeric(rangeSize) || length(rangeSize) != 1 || is.na(rangeSize) || rangeSize <= 0) {
+    return(NULL)
+  }
+  numericValue <- suppressWarnings(as.numeric(value))
+  if (is.na(numericValue)) {
+    return(NULL)
+  }
+  from <- floor(numericValue / rangeSize) * rangeSize
+  return(list(from = from, to = from + rangeSize))
+}
+
 #' Sanitise a value for use in a partition table name
 #' @keywords internal
 #' @noRd
@@ -111,6 +133,8 @@ parsePartitionDefinition <- function(partitionBy) {
 #' @param value           Partition key value
 #' @param subPartitionBy  (optional) second level partition definition
 #' @param subPartitionValues (optional) values for the second level
+#' @param rangeFrom  (RANGE only) inclusive lower bound of the partition
+#' @param rangeTo    (RANGE only) exclusive upper bound of the partition
 #' @return TRUE if a partition was created, FALSE if it already existed
 #' @export
 ensurePartition <- function(connection,
@@ -119,7 +143,9 @@ ensurePartition <- function(connection,
                             column,
                             value,
                             subPartitionBy = NULL,
-                            subPartitionValues = NULL) {
+                            subPartitionValues = NULL,
+                            rangeFrom = NULL,
+                            rangeTo = NULL) {
   checkmate::assertTRUE(DatabaseConnector::dbIsValid(connection))
   checkmate::assertString(schema)
   checkmate::assertString(tableName)
@@ -129,7 +155,18 @@ ensurePartition <- function(connection,
     stop("Automatic partition creation is only supported on PostgreSQL")
   }
 
-  partitionName <- .partitionTableName(tableName, column, value)
+  isRange <- !is.null(rangeFrom) && !is.null(rangeTo)
+
+  if (isRange) {
+    partitionName <- .partitionTableName(tableName, column, paste0(rangeFrom, "_", rangeTo))
+    boundSql <- paste0("FOR VALUES FROM (", .partitionQuote(rangeFrom),
+                       ") TO (", .partitionQuote(rangeTo), ")")
+    boundLabel <- paste0("[", rangeFrom, ", ", rangeTo, ")")
+  } else {
+    partitionName <- .partitionTableName(tableName, column, value)
+    boundSql <- paste0("FOR VALUES IN (", .partitionQuote(value), ")")
+    boundLabel <- as.character(value)
+  }
 
   exists <- DatabaseConnector::existsTable(
     connection = connection,
@@ -146,17 +183,16 @@ ensurePartition <- function(connection,
   }
 
   sql <- SqlRender::render(
-    "CREATE TABLE @schema.@partition_name PARTITION OF @schema.@table_name
-       FOR VALUES IN (@value)@sub_partition;",
+    "CREATE TABLE @schema.@partition_name PARTITION OF @schema.@table_name @bounds@sub_partition;",
     schema = schema,
     partition_name = partitionName,
     table_name = tableName,
-    value = .partitionQuote(value),
+    bounds = boundSql,
     sub_partition = subPartitionSql
   )
 
   ParallelLogger::logInfo(
-    "Creating partition ", partitionName, " for ", column, " = ", value
+    "Creating partition ", partitionName, " for ", column, " ", boundLabel
   )
   DatabaseConnector::executeSql(
     connection = connection,
@@ -180,6 +216,8 @@ ensurePartition <- function(connection,
 #' @param partitionBy     Partition definition from the schema (e.g. "LIST (database_id)")
 #' @param subPartitionBy  (optional) second level partition definition
 #' @param chunk           data.frame about to be inserted
+#' @param partitionRangeSize Width of each RANGE partition. Required for RANGE
+#'                           partitioning, ignored for LIST.
 #' @return Invisibly, a character vector of partitions that were created
 #' @export
 ensurePartitionsForChunk <- function(connection,
@@ -187,7 +225,8 @@ ensurePartitionsForChunk <- function(connection,
                                      tableName,
                                      partitionBy,
                                      subPartitionBy = NULL,
-                                     chunk) {
+                                     chunk,
+                                     partitionRangeSize = NULL) {
   checkmate::assertDataFrame(chunk)
   if (is.null(partitionBy)) {
     return(invisible(character(0)))
@@ -200,9 +239,7 @@ ensurePartitionsForChunk <- function(connection,
   definition <- parsePartitionDefinition(partitionBy)
   columns <- tolower(definition$columns)
 
-  # Only single-column LIST partitions can be created per value. RANGE bounds
-  # cannot be inferred from data, so those must be created up front.
-  if (definition$strategy != "LIST" || length(columns) != 1) {
+  if (length(columns) != 1) {
     return(invisible(character(0)))
   }
 
@@ -214,6 +251,19 @@ ensurePartitionsForChunk <- function(connection,
   chunkColumn <- colnames(chunk)[tolower(colnames(chunk)) == column][1]
   values <- unique(chunk[[chunkColumn]])
   values <- values[!is.na(values)]
+
+  # RANGE partitions are bucketed by a fixed width. LIST partitions are
+  # created per distinct value.
+  isRange <- identical(definition$strategy, "RANGE")
+  if (isRange && is.null(partitionRangeSize)) {
+    warning(
+      "Table ", tableName, " is partitioned by RANGE but no partition_range_size ",
+      "was supplied in the schema. Missing partitions will not be created ",
+      "automatically and inserts may fail.",
+      call. = FALSE
+    )
+    return(invisible(character(0)))
+  }
 
   # Work out the second level columns once
   subColumn <- NULL
@@ -227,26 +277,53 @@ ensurePartitionsForChunk <- function(connection,
 
   created <- character(0)
   for (value in values) {
-    # Create the first level partition. If there is a second level this
-    # partition is itself a partitioned table.
+    rangeFrom <- NULL
+    rangeTo <- NULL
+    if (isRange) {
+      bucket <- .partitionRangeBucket(value, partitionRangeSize)
+      if (is.null(bucket)) {
+        next
+      }
+      rangeFrom <- bucket$from
+      rangeTo <- bucket$to
+    }
+
+    # Create the first level partition. When there is a second level this
+    # partition is itself a partitioned table, so it is created with its own
+    # PARTITION BY.
     wasCreated <- ensurePartition(
       connection = connection,
       schema = schema,
       tableName = tableName,
       column = column,
       value = value,
-      subPartitionBy = if (!is.null(subColumn)) subPartitionBy else NULL
+      subPartitionBy = if (!is.null(subColumn)) subPartitionBy else NULL,
+      rangeFrom = rangeFrom,
+      rangeTo = rangeTo
     )
-    if (isTRUE(wasCreated)) {
-      created <- c(created, as.character(value))
+
+    parentName <- if (isRange) {
+      .partitionTableName(tableName, column, paste0(rangeFrom, "_", rangeTo))
+    } else {
+      .partitionTableName(tableName, column, value)
     }
 
-    # Create the second level partitions for this value only, using the
-    # distinct second level values present in the rows for this partition.
+    if (isTRUE(wasCreated)) {
+      created <- c(created, parentName)
+    }
+
+    # Create the second level partitions using only the rows belonging to
+    # this first level partition.
     if (!is.null(subColumn)) {
-      parentName <- .partitionTableName(tableName, column, value)
-      subValues <- unique(chunk[[subColumn]][chunk[[chunkColumn]] == value])
+      inPartition <- if (isRange) {
+        chunkNumeric <- suppressWarnings(as.numeric(chunk[[chunkColumn]]))
+        !is.na(chunkNumeric) & chunkNumeric >= rangeFrom & chunkNumeric < rangeTo
+      } else {
+        chunk[[chunkColumn]] == value
+      }
+      subValues <- unique(chunk[[subColumn]][inPartition])
       subValues <- subValues[!is.na(subValues)]
+
       for (subValue in subValues) {
         ensurePartition(
           connection = connection,

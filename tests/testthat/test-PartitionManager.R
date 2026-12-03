@@ -179,18 +179,57 @@ test_that("ensurePartitionsForChunk ignores tables with no partition definition"
   expect_equal(length(created), 0)
 })
 
-test_that("ensurePartitionsForChunk ignores RANGE partitioning (bounds not inferable)", {
-  connection <- DatabaseConnector::connect(connectionDetails)
-  on.exit(DatabaseConnector::disconnect(connection))
+# RANGE partition creation itself is PostgreSQL only, and the chunk handler
+# returns early on other platforms, so it is exercised against PostgreSQL in
+# CI rather than here. The bucketing maths is covered below.
 
-  created <- ensurePartitionsForChunk(
-    connection = connection,
-    schema = "main",
-    tableName = "some_table",
-    partitionBy = "RANGE (analysis_id)",
-    chunk = data.frame(analysis_id = c(1, 2))
-  )
-  expect_equal(length(created), 0)
+test_that(".partitionRangeBucket buckets values correctly", {
+  expect_equal(.partitionRangeBucket(50, 100)$from, 0)
+  expect_equal(.partitionRangeBucket(50, 100)$to, 100)
+
+  expect_equal(.partitionRangeBucket(150, 100)$from, 100)
+  expect_equal(.partitionRangeBucket(250, 100)$from, 200)
+  expect_equal(.partitionRangeBucket(99, 100)$from, 0)
+  expect_equal(.partitionRangeBucket(100, 100)$from, 100)
+
+  # negative values bucket downwards
+  expect_equal(.partitionRangeBucket(-5, 100)$from, -100)
+
+  # unusable inputs return NULL rather than creating nonsense partitions
+  expect_null(.partitionRangeBucket("abc", 100))
+  expect_null(.partitionRangeBucket(5, 0))
+  expect_null(.partitionRangeBucket(5, NA))
+})
+
+test_that("range size is carried through the yaml partition config", {
+  yamlFile <- tempfile(fileext = ".yaml")
+  on.exit(unlink(yamlFile))
+
+  writeLines(c(
+    "version: \"1.0\"",
+    "namespace:",
+    "  part:",
+    "    prefix: \"\"",
+    "    tables:",
+    "      rng_tbl:",
+    "        columns:",
+    "          - name: analysis_id",
+    "            type: bigint",
+    "            primary_key: true",
+    "platforms:",
+    "  postgresql:",
+    "    namespace:",
+    "      part:",
+    "        tables:",
+    "          rng_tbl:",
+    "            partition_by: RANGE (analysis_id)",
+    "            partition_range_size: 100"
+  ), yamlFile)
+
+  spec <- loadResultsDataModelSpecifications(yamlFile)
+  partitions <- attr(spec, "platformPartitions")
+  expect_equal(partitions$rng_tbl$partition_by, "RANGE (analysis_id)")
+  expect_equal(partitions$rng_tbl$partition_range_size, 100)
 })
 
 test_that(".partitionTableName builds consistent names", {

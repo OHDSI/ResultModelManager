@@ -225,9 +225,23 @@ repeated uploads reuse the existing partitions rather than creating duplicates.
   `platforms` block and create plain tables.
 * Only `RANGE` and `LIST` strategies are supported. `HASH` is rejected, because
   a hash partition cannot be created for a single value.
-* Only single column `LIST` partitions are created on demand. `RANGE` bounds
-  cannot be inferred from the data, so those partitions must be created up
-  front through the schema.
+* Only single column partition keys are created on demand.
+* `RANGE` partitions need a width, because boundaries cannot be inferred from
+  a single value. Set `partition_range_size` and values are bucketed into
+  fixed width partitions:
+
+  ```yaml
+  platforms:
+    postgresql:
+      namespace:
+        scc:
+          tables:
+            big_table:
+              partition_by: RANGE (analysis_id)
+              partition_range_size: 100
+  ```
+
+  A row with `analysis_id = 250` is placed in the `[200, 300)` partition.
 * The partition key must be part of the table's primary key. PostgreSQL
   requires this, and `generateSqlSchema` raises an error if it does not hold
   rather than producing a table that later fails on insert.
