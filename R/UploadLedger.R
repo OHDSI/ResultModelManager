@@ -108,31 +108,56 @@ ensureLedgerTable <- function(connection,
     ParallelLogger::logDebug("Creating upload ledger table ", tableName)
   }
 
-  # CREATE TABLE IF NOT EXISTS is not portable enough for SqlRender to
-  # translate reliably for every supported platform, so guard by existence
-  # check above and use a plain CREATE TABLE.
-  sql <- "CREATE TABLE @database_schema.@table_prefix@ledger_table (
-  database_id VARCHAR(255),
-  table_name VARCHAR(255),
-  file_name VARCHAR(255),
-  checksum VARCHAR(64),
-  row_count_expected BIGINT,
-  row_count_actual BIGINT,
-  status VARCHAR(32),
-  error_message VARCHAR,
-  started_at TIMESTAMP,
-  uploaded_at TIMESTAMP,
-  PRIMARY KEY (database_id, table_name, checksum)
-);
-"
-
-  sql <- SqlRender::render(
-    sql,
-    database_schema = databaseSchema,
-    table_prefix = tablePrefix,
-    ledger_table = .uploadLedgerTableName
+  # The DDL lives in the shipped migration so the ledger has a single source
+  # of truth and packages can also create it through their own migration
+  # sequence if they prefer explicit schema ownership.
+  sql <- .loadRenderLedgerSql(
+    dbms = dbms,
+    databaseSchema = databaseSchema,
+    tablePrefix = tablePrefix
   )
 
   DatabaseConnector::executeSql(connection, sql, progressBar = FALSE, reportOverallTime = FALSE)
   return(invisible(TRUE))
+}
+
+#' Load and render the upload ledger migration SQL
+#' @description
+#' Resolves the encrypted SQL from either the development source tree (when the
+#' package is loaded with `pkgload::load_all()`) or the installed package.
+#' @keywords internal
+#' @noRd
+.loadRenderLedgerSql <- function(dbms, databaseSchema, tablePrefix) {
+  fileName <- "Migration_1-CreateUploadLedger.sql"
+  # Databases use different folder names than the DatabaseConnector dbms value
+  dbmsFolder <- gsub(" ", "_", dbms)
+
+  candidates <- c(
+    # installed package, platform specific then the sql_server fallback
+    system.file("sql", dbmsFolder, "migrations", fileName, package = "ResultModelManager"),
+    system.file("sql", "sql_server", "migrations", fileName, package = "ResultModelManager"),
+    # development source tree
+    file.path("inst", "sql", dbmsFolder, "migrations", fileName),
+    file.path("inst", "sql", "sql_server", "migrations", fileName),
+    file.path("..", "..", "inst", "sql", dbmsFolder, "migrations", fileName),
+    file.path("..", "..", "inst", "sql", "sql_server", "migrations", fileName)
+  )
+  candidates <- candidates[nzchar(candidates)]
+  found <- candidates[file.exists(candidates)]
+
+  if (length(found) == 0) {
+    stop(
+      "Cannot find upload ledger SQL ", fileName,
+      " in the installed ResultModelManager package"
+    )
+  }
+
+  sql <- SqlRender::readSql(found[1])
+  sql <- SqlRender::render(
+    sql,
+    database_schema = databaseSchema,
+    table_prefix = tablePrefix
+  )
+  sql <- SqlRender::translate(sql, targetDialect = dbms)
+  return(sql)
 }
