@@ -1,0 +1,203 @@
+---
+title: "Using The Upload Ledger"
+author: "James P. Gilbert"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: yes
+  html_document:
+    number_sections: yes
+    toc: yes
+vignette: >
+  %\VignetteIndexEntry{Using The Upload Ledger}
+  %\VignetteEncoding{UTF-8}
+  %\VignetteEngine{knitr::rmarkdown}
+---
+
+# Introduction
+
+Uploading results into a shared database is difficult to get right. A long
+running insert can be interrupted half way through, a file can be silently
+truncated in transit, and there is often no easy way to tell whether the data
+in a table actually matches the files it came from.
+
+`ResultModelManager` addresses this with an **upload ledger**: a table that
+records, for every result file, whether it has been uploaded, the checksum of
+its contents, and how many rows were inserted. Because the ledger is keyed on
+the file checksum it also means an identical file is never inserted twice.
+
+This vignette covers:
+
+* the export side, where a manifest records a checksum and row count per file;
+* the upload side, where `uploadResults` uses that manifest when it is present;
+* the `ResultsUploadManager` class, for direct control of resumable uploads;
+* how failures are isolated so that one bad file does not spoil a whole upload.
+
+# The export manifest
+
+`ResultExportManager` writes a `manifest.json` alongside the CSV files. The
+manifest records a sha256 checksum and a row count for every file.
+
+Row counts are re-scanned from the files on disk when the manifest is written,
+rather than being remembered from export time. Export callbacks can drop rows in
+ways that are hard to predict, so the manifest describes the files as they
+actually are.
+
+```{r, eval=FALSE}
+library(ResultModelManager)
+
+specification <- getResultsDataModelSpecifications()
+
+exportManager <- createResultExportManager(
+  tableSpecification = specification,
+  exportDir = "path/to/export",
+  databaseId = "MyDatabase"
+)
+
+exportManager$exportDataFrame(results, "my_result_table")
+
+# Writes manifest.json alongside the csv files
+exportManager$writeManifest(
+  packageName = "MyPackage",
+  packageVersion = "1.0.0"
+)
+```
+
+The resulting manifest looks like this:
+
+```{r, eval=FALSE}
+{
+  "manifestVersion": 2,
+  "databaseId": "MyDatabase",
+  "files": [
+    { "file": "my_result_table.csv", "checksum": "...", "rowCount": 1234 }
+  ]
+}
+```
+
+The row count excludes the header and is counted using the same CSV parser that
+the upload path uses. A line count would be wrong here, because fields such as
+JSON or SQL can legitimately contain embedded newlines.
+
+# Using the upload ledger
+
+For most packages no additional work is required. `uploadResults` detects the
+manifest and switches to the validated path:
+
+```{r, eval=FALSE}
+uploadResults(
+  connectionDetails = connectionDetails,
+  schema = "results",
+  resultsFolder = "path/to/export",
+  tablePrefix = "",
+  databaseIdentifierFile = "cdm_source_info.csv",
+  specifications = getResultsDataModelSpecifications()
+)
+```
+
+Two things now happen automatically.
+
+**Identical files are skipped.** If a file's checksum is already recorded as
+completed, it is not read or inserted again. This holds across database ids, so
+uploading the same content to a second database does not repeat the work.
+
+**Row counts are validated.** After each insert the number of rows actually
+added is compared with the row count in the manifest. A mismatch is almost
+always a sign that an insert went wrong, so the file is marked as failed.
+
+The check compares the rows added by *that file* rather than the total rows in
+the table. A table can accumulate rows from several files over time, so the
+total count would be meaningless for validation.
+
+## Where the ledger lives
+
+The ledger is a table named `upload_ledger`, with any table prefix applied. It
+is created automatically on first use, or through the package migration:
+
+```
+sql/sql_server/migrations/Migration_1-CreateUploadLedger.sql
+sql/sqlite/migrations/Migration_1-CreateUploadLedger.sql
+```
+
+The columns are:
+
+| Column | Meaning |
+| --- | --- |
+| `database_id` | Database the file was uploaded for |
+| `table_name` | Target table |
+| `file_name` | Name of the source file |
+| `checksum` | sha256 of the file contents |
+| `row_count_expected` | Row count from the manifest |
+| `row_count_actual` | Rows the insert actually added |
+| `status` | `uploading`, `completed` or `failed` |
+| `error_message` | Error text for failed uploads |
+| `started_at`, `uploaded_at` | When the upload started and finished |
+
+The primary key is `(database_id, table_name, checksum)`. This is what makes an
+identical file recognisable, while still allowing the same content under a
+different database id.
+
+# Resuming and repairing uploads
+
+If an upload is interrupted, files are left with a status of `uploading`. A
+`failed` status means validation or the insert itself did not succeed.
+
+For direct control use `ResultsUploadManager`:
+
+```{r, eval=FALSE}
+manager <- createResultsUploadManager(
+  connectionDetails = connectionDetails,
+  schema = "results",
+  specifications = getResultsDataModelSpecifications(),
+  databaseId = "MyDatabase"
+)
+
+# See what has happened so far
+print(manager$getLedger())
+
+# Retry only the files left uploading or failed
+manager$resume("path/to/export")
+
+# Force a single file to be uploaded again
+manager$forceInsert("my_result_table.csv")
+```
+
+`forceInsert` clears the ledger entry for one file, so the next upload inserts
+it again. This is the usual way to repair a partial insert: delete the rows from
+the target table, clear the ledger entry, and upload again.
+
+## Inspecting without inserting
+
+To see what an upload would do, pass `statusOnly`. Files that would be skipped
+are reported as `skipped`, and files that would be inserted as `pending`:
+
+```{r, eval=FALSE}
+summary <- manager$upload("path/to/export", statusOnly = TRUE)
+```
+
+# How failures are handled
+
+Failures are isolated to the file that caused them. An error inserting one file
+marks only that file as failed; the remaining files are still processed and
+their data is not rolled back.
+
+`uploadResults` returns a summary data frame and raises a warning listing any
+failed files:
+
+```{r, eval=FALSE}
+summary <- uploadResults(...)
+summary[summary$status == "failed", ]
+```
+
+If you would rather stop after a number of failures, pass `maxErrors` to
+`createResultsUploadManager`. The default is `Inf`, on the principle that one
+unreadable file should not prevent the rest of a study's results from loading.
+
+# Backwards compatibility
+
+If the results folder has no `manifest.json`, `uploadResults` behaves exactly as
+before, using the primary key scan to decide what to insert. Row count
+validation is simply not available in that case.
+
+Set `useUploadLedger = FALSE` to force the old behaviour even when a manifest is
+present.

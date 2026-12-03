@@ -566,6 +566,12 @@ uploadTable <- function(tableName,
 #'                              Use with care. If interactive this will require further input.
 #' @param specifications A tibble data frame object with specifications.
 #' @param warnOnMissingTable Boolean, print a warning if a table file is missing.
+#' @param useUploadLedger When TRUE (default) and the results folder contains a
+#'                       \code{manifest.json}, uploads go through
+#'                       \code{\link{ResultsUploadManager}}: files whose checksum is
+#'                       already recorded as complete are skipped, and the inserted
+#'                       row count is validated against the manifest. Without a
+#'                       manifest the original behaviour is used unchanged.
 #'
 #' @export
 uploadResults <- function(connection = NULL,
@@ -579,6 +585,7 @@ uploadResults <- function(connection = NULL,
                           runCheckAndFixCommands = FALSE,
                           warnOnMissingTable = TRUE,
                           purgeDataModel = FALSE,
+                          useUploadLedger = TRUE,
                           specifications) {
   if (is.null(connection)) {
     if (!is.null(connectionDetails)) {
@@ -615,31 +622,70 @@ uploadResults <- function(connection = NULL,
     ))
   }
 
-  # Retrieve the databaseId from the cdmSourceFile if the file exists
-  # and we're purging site data before uploading. First check to see if the
-  # cdmSourceFile is a relative path and set it to the current resultsFolder
-  if (purgeSiteDataBeforeUploading) {
-    if (!(grepl(pattern = "/", x = databaseIdentifierFile) || grepl(pattern = "\\\\", x = databaseIdentifierFile))) {
-      databaseIdentifierFile <- file.path(resultsFolder, databaseIdentifierFile)
-    }
-    if (file.exists(databaseIdentifierFile)) {
-      database <-
-        readr::read_csv(
-          file = databaseIdentifierFile,
-          col_types = readr::cols()
-        )
-      colnames(database) <-
-        SqlRender::snakeCaseToCamelCase(colnames(database))
-      databaseId <- database$databaseId
-    } else {
-      stop(
-        sprintf(
-          "databaseIdentifierFile %s not found. This file location must be specified when purgeSiteDataBeforeUploading == TRUE",
-          databaseIdentifierFile
-        )
+  # Retrieve the databaseId from the identifier file. This is needed both for
+  # purging site data and for the upload ledger, which is keyed on database_id.
+  resolvedIdentifierFile <- databaseIdentifierFile
+  if (!(grepl(pattern = "/", x = resolvedIdentifierFile) || grepl(pattern = "\\\\", x = resolvedIdentifierFile))) {
+    resolvedIdentifierFile <- file.path(resultsFolder, resolvedIdentifierFile)
+  }
+  if (file.exists(resolvedIdentifierFile)) {
+    database <-
+      readr::read_csv(
+        file = resolvedIdentifierFile,
+        col_types = readr::cols()
+      )
+    colnames(database) <-
+      SqlRender::snakeCaseToCamelCase(colnames(database))
+    databaseId <- database$databaseId
+  } else if (purgeSiteDataBeforeUploading) {
+    stop(
+      sprintf(
+        "databaseIdentifierFile %s not found. This file location must be specified when purgeSiteDataBeforeUploading == TRUE",
+        resolvedIdentifierFile
+      )
+    )
+  } else {
+    databaseId <- NULL
+  }
+  # When the results folder contains a manifest produced by the export manager
+  # use the validated upload path: files are skipped if their checksum is
+  # already recorded as complete, and the inserted row count is checked against
+  # the manifest. Without a manifest the original primary key scan is used.
+  manifestFile <- file.path(resultsFolder, "manifest.json")
+  if (isTRUE(useUploadLedger) && file.exists(manifestFile)) {
+    ParallelLogger::logInfo("Found manifest, using validated upload path")
+
+    uploadManager <- ResultsUploadManager$new(
+      connection = connection,
+      schema = schema,
+      specifications = specifications,
+      tablePrefix = tablePrefix,
+      databaseId = databaseId
+    )
+
+    uploadSummary <- uploadManager$upload(resultsFolder)
+
+    failed <- uploadSummary[uploadSummary$status == "failed", , drop = FALSE]
+    if (nrow(failed) > 0) {
+      failureMessages <- paste0(
+        failed$file, ": ", failed$error,
+        collapse = "\n"
+      )
+      ParallelLogger::logError(
+        nrow(failed), " file(s) failed to upload:\n", failureMessages
+      )
+      warning(
+        nrow(failed), " file(s) failed to upload. See the upload ledger for details:\n",
+        failureMessages,
+        call. = FALSE
       )
     }
+
+    delta <- Sys.time() - start
+    writeLines(paste("Uploading data took", signif(delta, 3), attr(delta, "units")))
+    return(invisible(uploadSummary))
   }
+
   pythonConnection <- NULL
   if (DatabaseConnector::dbms(connection) == "postgresql" && pyPgUploadEnabled()) {
     pythonConnection <- .createPyConnection(connection)
