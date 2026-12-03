@@ -30,7 +30,8 @@ Imports:
   lubridate,
   fastmap,
   withr,
-  yaml
+  yaml,
+  digest
 Suggests:
   testthat (>= 3.0.0),
   RSQLite,

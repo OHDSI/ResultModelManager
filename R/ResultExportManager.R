@@ -409,6 +409,11 @@ ResultExportManager <- R6::R6Class(
     #' @description
     #' Create a meta data set for each collection of result files with sha256 has for all files
     #'
+    #' Row counts are re-scanned from the files on disk when the manifest is
+    #' created (rather than cached from export time), because export callbacks
+    #' can drop rows in unpredictable ways. This guarantees the manifest
+    #' describes the files as they actually exist.
+    #'
     #' @param packageName    if an R analysis package, specify the name
     #' @param packageVersion if an analysis package, specify the version
     #' @param migrationsPath path to sql migrations (use top level folder (e.g. sql/sql_server/migrations)
@@ -417,23 +422,38 @@ ResultExportManager <- R6::R6Class(
                                packageVersion = NULL,
                                migrationsPath = NULL,
                                migrationRegexp = .defaultMigrationRegexp) {
-      # For each file, create a checksum of the file and the filename
-      exportedFiles <- file.path(self$exportDir, list.files(self$exportDir, "*.(csv|json)"))
+      # For each file, create a checksum of the file and a row count
+      exportedFiles <- file.path(self$exportDir, list.files(self$exportDir, "*\\.(csv|json)$"))
 
-      checksums <- data.frame(
+      files <- data.frame(
         file = exportedFiles,
-        checksum = lapply(exportedFiles, digest::digest, algo = "sha256") |> unlist()
-      ) |> dplyr::filter(.data$file != "mainfest.json")
+        checksum = vapply(exportedFiles, .fileChecksum, FUN.VALUE = character(1)),
+        rowCount = vapply(
+          exportedFiles,
+          function(f) {
+            if (grepl("\\.csv$", f, ignore.case = TRUE)) {
+              .countCsvDataRows(f)
+            } else {
+              NA_integer_
+            }
+          },
+          FUN.VALUE = integer(1)
+        ),
+        stringsAsFactors = FALSE
+      )
+      files <- files[basename(files$file) != "manifest.json", , drop = FALSE]
 
       # Get any migrations from package that would be expected for data insert to work
       expectedMigrations <- private$getMigrationFiles(migrationsPath, packageName, migrationRegexp)
       resultFiles <- file.path(self$exportDir, paste0(self$listTables(), ".csv"))
 
       manifest <- list(
+        manifestVersion = 2L,
         packageName = packageName,
         packageVersion = packageVersion,
+        databaseId = private$databaseId,
         resultFiles = resultFiles,
-        checksums = checksums,
+        files = files,
         expectedMigrations = expectedMigrations,
         rmmVersion = utils::packageVersion("ResultModelManager")
       )

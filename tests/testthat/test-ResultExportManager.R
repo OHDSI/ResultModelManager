@@ -132,3 +132,77 @@ test_that("export from postgres", {
   skip_if_results_db_not_available()
   testDbExport(testDatabaseConnectionDetails, schema = testSchema)
 })
+
+test_that(".countCsvDataRows counts data rows ignoring embedded newlines", {
+  file <- tempfile(fileext = ".csv")
+  on.exit(unlink(file))
+
+  # The JSON field on row 2 contains an embedded newline. A line count would
+  # report 4 rows; the parser-aware count must report 3.
+  data <- data.frame(
+    id = 1:3,
+    json = c("{\"a\": 1}", "{\"b\":\n2}", "plain"),
+    stringsAsFactors = FALSE
+  )
+  readr::write_csv(data, file)
+
+  expect_equal(.countCsvDataRows(file), 3L)
+  expect_equal(.countCsvDataRows(file, chunkSize = 1), 3L)
+  expect_equal(.countCsvDataRows(file, chunkSize = 2), 3L)
+})
+
+test_that(".countCsvDataRows returns zero for a header only file", {
+  file <- tempfile(fileext = ".csv")
+  on.exit(unlink(file))
+  writeLines("id,value", file)
+  expect_equal(.countCsvDataRows(file), 0L)
+})
+
+test_that(".fileChecksum produces a stable sha256 digest", {
+  file <- tempfile(fileext = ".csv")
+  on.exit(unlink(file))
+  writeLines("id,value\n1,a", file)
+
+  checksum <- .fileChecksum(file)
+  expect_type(checksum, "character")
+  expect_equal(nchar(checksum), 64L)
+  # stable across calls
+  expect_identical(.fileChecksum(file), checksum)
+
+  writeLines("id,value\n1,b", file)
+  expect_false(identical(.fileChecksum(file), checksum))
+})
+
+test_that("manifest includes row counts and checksums per file", {
+  exportDir <- tempfile()
+  dir.create(exportDir)
+  on.exit(unlink(exportDir, recursive = TRUE))
+
+  specification <- data.frame(
+    tableName = c("my_table", "my_table"),
+    columnName = c("database_id", "value"),
+    dataType = c("varchar", "float"),
+    primaryKey = c("yes", "no"),
+    stringsAsFactors = FALSE
+  )
+
+  exportManager <- ResultExportManager$new(
+    tableSpecification = specification,
+    exportDir = exportDir,
+    databaseId = "test_db"
+  )
+  exportManager$exportDataFrame(data.frame(value = c(1.0, 2.0, 3.0)), "my_table")
+  exportManager$writeManifest()
+
+  manifest <- jsonlite::fromJSON(file.path(exportDir, "manifest.json"))
+
+  expect_equal(manifest$manifestVersion, 2)
+  expect_equal(manifest$databaseId, "test_db")
+  expect_true("files" %in% names(manifest))
+  expect_true("checksum" %in% names(manifest$files))
+  expect_true("rowCount" %in% names(manifest$files))
+
+  myTable <- manifest$files[basename(manifest$files$file) == "my_table.csv", ]
+  expect_equal(myTable$rowCount, 3)
+  expect_equal(nchar(myTable$checksum), 64L)
+})
