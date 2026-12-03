@@ -443,9 +443,14 @@ ResultExportManager <- R6::R6Class(
       )
       files <- files[basename(files$file) != "manifest.json", , drop = FALSE]
 
+      # Record file names relative to the export directory. Manifests are
+      # portable artefacts and must not embed absolute paths, and consumers
+      # (including the upload ledger) join them against the results folder.
+      files$file <- basename(files$file)
+
       # Get any migrations from package that would be expected for data insert to work
       expectedMigrations <- private$getMigrationFiles(migrationsPath, packageName, migrationRegexp)
-      resultFiles <- file.path(self$exportDir, paste0(self$listTables(), ".csv"))
+      resultFiles <- paste0(self$listTables(), ".csv")
 
       manifest <- list(
         manifestVersion = 2L,
