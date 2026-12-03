@@ -641,3 +641,49 @@ ResultsUploadManager <- R6::R6Class(
     }
   )
 )
+
+#' Create a Results Upload Manager
+#' @export
+#' @description
+#' Convenience constructor for \code{\link{ResultsUploadManager}}, in the same
+#' style as \code{\link{createResultExportManager}} and
+#' \code{\link{createQueryNamespace}}.
+#'
+#' @param connectionDetails DatabaseConnector connection details
+#' @param connection        (optional) an existing open connection. If supplied
+#'                          \code{connectionDetails} may be omitted.
+#' @param schema            results schema
+#' @param specifications    table specification data frame
+#' @param tablePrefix       (optional) table prefix
+#' @param databaseId        (optional) database identifier recorded in the ledger
+#' @param maxErrors         Number of file level errors tolerated before the run
+#'                          is abandoned. Defaults to `Inf`.
+#' @return A \code{ResultsUploadManager} instance
+#' @examples
+#' \dontrun{
+#' manager <- createResultsUploadManager(
+#'   connectionDetails = connectionDetails,
+#'   schema = "results",
+#'   specifications = getResultsDataModelSpecifications(),
+#'   databaseId = "CCAE"
+#' )
+#' summary <- manager$upload("path/to/results")
+#' print(manager$getLedger())
+#' }
+createResultsUploadManager <- function(connectionDetails = NULL,
+                                       connection = NULL,
+                                       schema,
+                                       specifications,
+                                       tablePrefix = "",
+                                       databaseId = NULL,
+                                       maxErrors = Inf) {
+  ResultsUploadManager$new(
+    connectionDetails = connectionDetails,
+    connection = connection,
+    schema = schema,
+    specifications = specifications,
+    tablePrefix = tablePrefix,
+    databaseId = databaseId,
+    maxErrors = maxErrors
+  )
+}
