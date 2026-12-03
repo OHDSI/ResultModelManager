@@ -393,6 +393,20 @@ uploadChunk <- function(chunk, pos, env, specifications, resultsFolder, connecti
   if (nrow(chunk) == 0) {
     ParallelLogger::logInfo("- No data left to insert")
   } else {
+    # Create any missing partitions before inserting. Skipping this would make
+    # the insert fail with "no partition of relation found for row" once the
+    # table has been declared as partitioned in the schema.
+    if (!is.null(env$partitionBy)) {
+      ensurePartitionsForChunk(
+        connection = connection,
+        schema = env$schema,
+        tableName = env$tableName,
+        partitionBy = env$partitionBy,
+        subPartitionBy = env$subPartitionBy,
+        chunk = chunk
+      )
+    }
+
     insertTableStatus <- tryCatch(expr = {
       if (!is.null(pythonConnection)) {
         tryCatch(
@@ -436,7 +450,8 @@ uploadTable <- function(tableName,
                         forceOverWriteOfSpecifications,
                         purgeSiteDataBeforeUploading,
                         warnOnMissingTable,
-                        pythonConnection) {
+                        pythonConnection,
+                        partitionSpecification = NULL) {
   csvFileName <- paste0(tableName, ".csv")
   specifications <- specifications |>
     dplyr::filter(.data$tableName == !!tableName)
@@ -458,6 +473,19 @@ uploadTable <- function(tableName,
     env$specTableName <- tableName
     env$primaryKey <- primaryKey
     env$purgeSiteDataBeforeUploading <- purgeSiteDataBeforeUploading
+    # Partitioning is only acted on for PostgreSQL; other platforms ignore it.
+    env$partitionBy <- NULL
+    env$subPartitionBy <- NULL
+    if (!is.null(partitionSpecification) &&
+      tableName %in% names(partitionSpecification)) {
+      env$partitionBy <- partitionSpecification[[tableName]]$partition_by
+      env$subPartitionBy <- partitionSpecification[[tableName]]$sub_partition_by
+    }
+    if (!is.null(env$partitionBy) &&
+      DatabaseConnector::dbms(connection) != "postgresql") {
+      env$partitionBy <- NULL
+      env$subPartitionBy <- NULL
+    }
     if (purgeSiteDataBeforeUploading && "database_id" %in% primaryKey) {
       type <- specifications |>
         dplyr::filter(.data$columnName == "database_id") |>
@@ -586,6 +614,7 @@ uploadResults <- function(connection = NULL,
                           warnOnMissingTable = TRUE,
                           purgeDataModel = FALSE,
                           useUploadLedger = TRUE,
+                          partitionSpecification = NULL,
                           specifications) {
   if (is.null(connection)) {
     if (!is.null(connectionDetails)) {
@@ -602,6 +631,13 @@ uploadResults <- function(connection = NULL,
 
   # Check specifications for required columns
   assertSpecificationColumns(colnames(specifications))
+
+  # Partitioning is declared in the schema's platforms block. When the
+  # specification was loaded from a YAML file the caller can pass the parsed
+  # platforms configuration so that missing partitions are created on demand.
+  if (is.null(partitionSpecification) && "platformPartitions" %in% names(attributes(specifications))) {
+    partitionSpecification <- attr(specifications, "platformPartitions")
+  }
 
   start <- Sys.time()
 
@@ -704,7 +740,8 @@ uploadResults <- function(connection = NULL,
       forceOverWriteOfSpecifications,
       purgeSiteDataBeforeUploading,
       warnOnMissingTable,
-      pythonConnection = pythonConnection
+      pythonConnection = pythonConnection,
+      partitionSpecification = partitionSpecification
     )
 
     if (!is.null(pythonConnection)) {
@@ -990,6 +1027,48 @@ checkSpecificationColumns <- function(columnNames) {
   return(spec)
 }
 
+#' Extract partition configuration from a platforms block
+#' @description
+#' Flattens `platforms.<dbms>.namespace.<ns>.tables.<table>` into a named list
+#' keyed on table name, holding `partition_by` and `sub_partition_by`.
+#' @keywords internal
+#' @noRd
+.platformPartitions <- function(platforms, specification) {
+  if (is.null(platforms) || length(platforms) == 0) {
+    return(NULL)
+  }
+
+  # Namespaces present in the specification
+  namespaces <- unique(specification$namespace)
+  namespaces <- namespaces[!is.na(namespaces)]
+
+  partitions <- list()
+  for (platformName in names(platforms)) {
+    nsList <- platforms[[platformName]]$namespace
+    if (is.null(nsList)) next
+    for (nsName in names(nsList)) {
+      if (!nsName %in% namespaces) next
+      tables <- nsList[[nsName]]$tables
+      if (is.null(tables)) next
+      for (tableName in names(tables)) {
+        spec <- tables[[tableName]]
+        if (is.null(spec$partition_by)) next
+        partitions[[tableName]] <- list(
+          platform = platformName,
+          namespace = nsName,
+          partition_by = spec$partition_by,
+          sub_partition_by = spec$sub_partition_by
+        )
+      }
+    }
+  }
+
+  if (length(partitions) == 0) {
+    return(NULL)
+  }
+  return(partitions)
+}
+
 #' Load results data model from YAML file
 #'
 #' @description
@@ -1039,7 +1118,12 @@ loadResultsDataModelSpecifications <- function(filePath) {
   checkmate::assertFileExists(filePath)
   if (grepl("\\.ya?ml$", filePath, ignore.case = TRUE)) {
     result <- loadResultsDataModelFromYaml(filePath)
-    return(result$specification)
+    spec <- result$specification
+    # Carry the platform partition configuration with the specification so
+    # uploadResults can create missing partitions without further arguments.
+    partitions <- .platformPartitions(result$platforms, spec)
+    attr(spec, "platformPartitions") <- partitions
+    return(spec)
   }
   warning(
     "CSV-based results data model specifications are deprecated. ",

@@ -32,7 +32,47 @@
   platforms[[platform]]$namespace[[namespace]]$tables[[table]]
 }
 
-.generatePartitionBy <- function(partitionBy, tableName, platform) {
+.partitionColumns <- function(partitionBy) {
+  # Extract column names from "RANGE (a, b)" / "LIST (a)" style definitions
+  inside <- sub("^\\s*(RANGE|LIST)\\s*\\((.*)\\)\\s*$", "\\2", partitionBy, ignore.case = TRUE)
+  columns <- trimws(strsplit(inside, ",")[[1]])
+  return(columns[nzchar(columns)])
+}
+
+.validatePartition <- function(partitionBy, tableName, platform, primaryKeyColumns) {
+  if (is.null(partitionBy)) {
+    return(invisible(NULL))
+  }
+
+  # Only RANGE and LIST are supported. HASH partitions cannot be created on
+  # demand per value, which is what automatic partition creation relies on.
+  strategy <- toupper(trimws(sub("\\s*\\(.*$", "", partitionBy)))
+  if (!strategy %in% c("RANGE", "LIST")) {
+    stop(
+      "Table '", tableName, "' uses partition strategy '", strategy,
+      "'. Only RANGE and LIST partitioning are supported."
+    )
+  }
+
+  # PostgreSQL requires the partition key to be part of the primary key.
+  # Without this the table is created but cannot be partitioned.
+  partitionColumns <- .partitionColumns(partitionBy)
+  missingColumns <- setdiff(partitionColumns, primaryKeyColumns)
+  if (length(missingColumns) > 0) {
+    stop(
+      "Table '", tableName, "' is partitioned by (",
+      paste(partitionColumns, collapse = ", "),
+      ") but its primary key is (",
+      paste(primaryKeyColumns, collapse = ", "),
+      "). PostgreSQL requires the partition key to be part of the primary key; ",
+      "add the partition column(s) to the primary key."
+    )
+  }
+
+  return(invisible(NULL))
+}
+
+.generatePartitionBy <- function(partitionBy, subPartitionBy, tableName, platform) {
   if (is.null(partitionBy)) {
     return("")
   }
@@ -46,7 +86,11 @@
     return("")
   }
 
-  paste0(" PARTITION BY ", partitionBy)
+  sql <- paste0(" PARTITION BY ", partitionBy)
+  if (!is.null(subPartitionBy)) {
+    sql <- paste0(sql, "\n  PARTITION BY ", subPartitionBy)
+  }
+  return(sql)
 }
 
 .generateIndexes <- function(platformConfig, platform) {
@@ -171,12 +215,29 @@ CREATE TABLE @database_schema.@table_prefix@table_name (
       }
     }
 
+    primaryKeyColumns <- tolower(tableColumns$columnName[
+      tolower(tableColumns$primaryKey) == "yes"
+    ])
+
     partitionBySql <- ""
     if (!is.null(platformConfig) && hasNamespace) {
       ns <- tableColumns$namespace[1]
       if (!is.na(ns)) {
         tblPlatformConfig <- .getPlatformConfig(platformConfig, platform, ns, table)
-        partitionBySql <- .generatePartitionBy(tblPlatformConfig$partition_by, varName, platform)
+        if (!is.null(tblPlatformConfig$partition_by)) {
+          .validatePartition(
+            tblPlatformConfig$partition_by,
+            tableName = paste0(varName),
+            platform = platform,
+            primaryKeyColumns = primaryKeyColumns
+          )
+        }
+        partitionBySql <- .generatePartitionBy(
+          tblPlatformConfig$partition_by,
+          tblPlatformConfig$sub_partition_by,
+          varName,
+          platform
+        )
       }
     }
 
