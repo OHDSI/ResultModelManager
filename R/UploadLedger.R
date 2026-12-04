@@ -161,3 +161,62 @@ ensureLedgerTable <- function(connection,
   sql <- SqlRender::translate(sql, targetDialect = dbms)
   return(sql)
 }
+
+#' Check that a results schema matches the specification
+#' @description
+#' Verifies that the tables described by the specification exist in the schema.
+#' Used to stop an upload into a schema that predates a breaking change, rather
+#' than silently writing a mix of old and new tables.
+#'
+#' The check only looks for the physical table names implied by the namespace
+#' prefix, so a schema that has not been migrated is reported clearly.
+#'
+#' @param connection       DatabaseConnector connection
+#' @param databaseSchema   Schema to check
+#' @param specifications   Specification data frame
+#' @param tablePrefix      User supplied table prefix
+#' @return Invisibly TRUE when all expected tables exist, otherwise throws
+#' @export
+validateResultsSchema <- function(connection,
+                                  databaseSchema,
+                                  specifications,
+                                  tablePrefix = "") {
+  expected <- .expectedTableNames(specifications, tablePrefix)
+
+  if (length(expected) == 0) {
+    return(invisible(TRUE))
+  }
+
+  present <- DatabaseConnector::getTableNames(connection, databaseSchema)
+  missing <- setdiff(tolower(expected), tolower(present))
+
+  if (length(missing) > 0) {
+    stop(
+      "The results schema does not match the results data model expected by ",
+      "this version.\n  Missing tables: ", paste(missing, collapse = ", "),
+      "\n\nIf this schema was created by an earlier version of the package, ",
+      "run the package's migration scripts before uploading, or recreate the ",
+      "schema and re-upload the results.",
+      call. = FALSE
+    )
+  }
+
+  return(invisible(TRUE))
+}
+
+#' Physical table names implied by a specification
+#' @keywords internal
+#' @noRd
+.expectedTableNames <- function(specifications, tablePrefix = "") {
+  hasNamespace <- all(c("namespacePrefix", "tableName") %in% colnames(specifications))
+
+  if (hasNamespace) {
+    prefixes <- specifications$namespacePrefix
+    prefixes[is.na(prefixes)] <- ""
+    names <- paste0(tablePrefix, prefixes, specifications$tableName)
+  } else {
+    names <- paste0(tablePrefix, specifications$tableName)
+  }
+
+  return(unique(names))
+}

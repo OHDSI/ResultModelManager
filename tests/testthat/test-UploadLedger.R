@@ -106,3 +106,44 @@ test_that("ledger primary key prevents duplicate (database_id, table_name, check
   )[[1]]
   expect_equal(sort(rows), c("db1", "db2"))
 })
+
+test_that("validateResultsSchema requires the namespaced physical tables", {
+  connection <- DatabaseConnector::connect(connectionDetails)
+  on.exit(DatabaseConnector::disconnect(connection))
+
+  specification <- data.frame(
+    namespacePrefix = "scc_",
+    tableName = c("result", "stat"),
+    columnName = "id",
+    dataType = "int",
+    primaryKey = "yes",
+    stringsAsFactors = FALSE
+  )
+
+  # Nothing created yet
+  expect_error(
+    validateResultsSchema(connection, "main", specification),
+    "Missing tables"
+  )
+
+  # Legacy unprefixed tables do not satisfy the check
+  DatabaseConnector::executeSql(
+    connection,
+    "CREATE TABLE main.result (id INT); CREATE TABLE main.stat (id INT);",
+    progressBar = FALSE,
+    reportOverallTime = FALSE
+  )
+  expect_error(
+    validateResultsSchema(connection, "main", specification),
+    "Missing tables"
+  )
+
+  # Namespaced tables satisfy it
+  DatabaseConnector::executeSql(
+    connection,
+    "CREATE TABLE main.scc_result (id INT); CREATE TABLE main.scc_stat (id INT);",
+    progressBar = FALSE,
+    reportOverallTime = FALSE
+  )
+  expect_true(validateResultsSchema(connection, "main", specification))
+})

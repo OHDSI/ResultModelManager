@@ -598,6 +598,10 @@ uploadTable <- function(tableName,
 #'                              Use with care. If interactive this will require further input.
 #' @param specifications A tibble data frame object with specifications.
 #' @param warnOnMissingTable Boolean, print a warning if a table file is missing.
+#' @param validateSchema When TRUE (default) the upload stops if the results
+#'                       schema does not match the data model, for example
+#'                       because it predates a breaking table naming change.
+#'                       Set FALSE only if you know the schema is correct.
 #' @param partitionSpecification (optional) Partition configuration from the
 #'                       schema's platforms block, keyed by table name and
 #'                       holding `partition_by`, `sub_partition_by` and
@@ -626,6 +630,7 @@ uploadResults <- function(connection = NULL,
                           purgeDataModel = FALSE,
                           useUploadLedger = TRUE,
                           partitionSpecification = NULL,
+                          validateSchema = TRUE,
                           specifications) {
   if (is.null(connection)) {
     if (!is.null(connectionDetails)) {
@@ -648,6 +653,17 @@ uploadResults <- function(connection = NULL,
   # platforms configuration so that missing partitions are created on demand.
   if (is.null(partitionSpecification) && "platformPartitions" %in% names(attributes(specifications))) {
     partitionSpecification <- attr(specifications, "platformPartitions")
+  }
+
+  # Refuse to write into a schema that does not match this data model, which
+  # would otherwise silently mix old and new tables after a breaking change.
+  if (isTRUE(validateSchema)) {
+    validateResultsSchema(
+      connection = connection,
+      databaseSchema = schema,
+      specifications = specifications,
+      tablePrefix = tablePrefix
+    )
   }
 
   start <- Sys.time()

@@ -18,6 +18,7 @@ uploadResults(
   purgeDataModel = FALSE,
   useUploadLedger = TRUE,
   partitionSpecification = NULL,
+  validateSchema = TRUE,
   specifications
 )
 }
@@ -75,6 +76,11 @@ holding \code{partition_by}, \code{sub_partition_by} and
 from a YAML file this is taken from the specification
 automatically. Missing PostgreSQL partitions are
 created during upload.}
+
+\item{validateSchema}{When TRUE (default) the upload stops if the results
+schema does not match the data model, for example
+because it predates a breaking table naming change.
+Set FALSE only if you know the schema is correct.}
 
 \item{specifications}{A tibble data frame object with specifications.}
 }

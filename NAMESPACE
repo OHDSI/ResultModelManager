@@ -27,6 +27,7 @@ export(pyUploadCsv)
 export(pyUploadDataFrame)
 export(unzipResults)
 export(uploadResults)
+export(validateResultsSchema)
 import(DatabaseConnector)
 import(R6)
 importFrom(jsonlite,
