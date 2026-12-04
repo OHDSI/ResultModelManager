@@ -171,7 +171,8 @@ add table specification}
 \subsection{\code{QueryNamespace$addTableSpecification()}}{
   add a variable to automatically be replaced in query strings (e.g. @database_schema.@table_name becomes
 'database_schema.table_1'). If the specification data.frame contains a 'namespace' column, table names
-will be registered as '@namespace_tableName' and map to '{tablePrefix}{namespace}_{tableName}'.
+will be registered as \verb{@namespace_tableName} and map to the table name
+\verb{\\\{tablePrefix\\\}\\\{namespace\\\}_\\\{tableName\\\}}.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{QueryNamespace$addTableSpecification(

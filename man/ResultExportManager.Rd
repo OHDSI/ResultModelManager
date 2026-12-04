@@ -246,6 +246,11 @@ get manifest list}
 \if{latex}{\out{\hypertarget{method-ResultExportManager-getManifestList}{}}}
 \subsection{\code{ResultExportManager$getManifestList()}}{
   Create a meta data set for each collection of result files with sha256 has for all files
+
+Row counts are re-scanned from the files on disk when the manifest is
+created (rather than cached from export time), because export callbacks
+can drop rows in unpredictable ways. This guarantees the manifest
+describes the files as they actually exist.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{ResultExportManager$getManifestList(

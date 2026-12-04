@@ -268,18 +268,41 @@ DataMigrationManager <- R6::R6Class(
       private$logInfo("Executing migration: ", migration$migrationFile)
       # Load, render, translate and execute sql
       if (self$isPackage()) {
-        sql <- SqlRender::loadRenderTranslateSql(file.path(self$migrationPath, migration$migrationFile),
-          dbms = private$connectionDetails$dbms,
-          database_schema = self$databaseSchema,
-          table_prefix = self$tablePrefix,
-          packageName = self$packageName
+        # Resolve the file explicitly rather than relying on SqlRender's
+        # sub-folder search, which is relative to the working directory and so
+        # cannot find files nested under sql/<platform>/<migrationPath>/.
+        dbms <- private$connectionDetails$dbms
+        dbmsFolder <- gsub(" ", "_", dbms)
+
+        candidatePaths <- c(
+          system.file("sql", dbmsFolder, self$migrationPath, migration$migrationFile,
+            package = self$packageName
+          ),
+          system.file("sql", "sql_server", self$migrationPath, migration$migrationFile,
+            package = self$packageName
+          )
         )
+        candidatePaths <- candidatePaths[nzchar(candidatePaths)]
+        existingPaths <- candidatePaths[file.exists(candidatePaths)]
 
-        dialect <- attr(sql, "sqlDialect", TRUE)
+        if (length(existingPaths) == 0) {
+          stop(
+            "Cannot find migration ", migration$migrationFile,
+            " in the '", self$migrationPath, "' folder of package ", self$packageName
+          )
+        }
 
-        if (is.null(dialect)) {
+        sql <- SqlRender::readSql(existingPaths[1])
+        sql <- SqlRender::render(
+          sql,
+          database_schema = self$databaseSchema,
+          table_prefix = self$tablePrefix
+        )
+        sql <- SqlRender::translate(sql, targetDialect = dbms)
+
+        if (is.null(attr(sql, "sqlDialect", TRUE))) {
           # Unknown as to why SqlRender doesn't always set this
-          attr(sql, "sqlDialect") <- private$connectionDetails$dbms
+          attr(sql, "sqlDialect") <- dbms
         }
 
         private$connectionHandler$executeSql(sql)

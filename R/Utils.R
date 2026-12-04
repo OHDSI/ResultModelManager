@@ -88,3 +88,51 @@ grantTablePermissions <- function(connectionDetails = NULL,
     )
   }
 }
+
+#' Compute the sha256 checksum of a file
+#' @description
+#' Thin wrapper around \code{digest::digest} so the algorithm is defined in one
+#' place. Used by the export manifest and by upload validation.
+#' @param file Path to a file
+#' @return Lower case hexadecimal sha256 digest string
+#' @keywords internal
+#' @noRd
+.fileChecksum <- function(file) {
+  checkmate::assertFileExists(file)
+  return(digest::digest(file, algo = "sha256", file = TRUE))
+}
+
+#' Count the data rows in a CSV file
+#' @description
+#' Counts data rows (excluding the header) by streaming the file through
+#' \code{readr}'s CSV parser in bounded-size chunks.
+#'
+#' This is deliberately not a line count. CSV fields may contain embedded
+#' newlines (JSON, SQL, free text descriptions), which would cause a line-based
+#' count to over-count. Using the same parser as the upload path also means the
+#' export-side count and the upload-side read agree by construction.
+#'
+#' @param file        Path to the CSV file
+#' @param chunkSize   Number of rows to parse per chunk (bounds memory use)
+#' @return Integer number of data rows (excluding header)
+#' @keywords internal
+#' @noRd
+.countCsvDataRows <- function(file, chunkSize = 1e6) {
+  checkmate::assertFileExists(file)
+  checkmate::assertInt(chunkSize, lower = 1)
+
+  rowCount <- 0L
+  readr::read_csv_chunked(
+    file,
+    callback = function(rows, pos) {
+      rowCount <<- rowCount + nrow(rows)
+      return(NULL)
+    },
+    chunk_size = chunkSize,
+    col_types = readr::cols(.default = readr::col_guess()),
+    show_col_types = FALSE,
+    progress = FALSE
+  )
+
+  return(as.integer(rowCount))
+}

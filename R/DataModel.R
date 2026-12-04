@@ -393,6 +393,21 @@ uploadChunk <- function(chunk, pos, env, specifications, resultsFolder, connecti
   if (nrow(chunk) == 0) {
     ParallelLogger::logInfo("- No data left to insert")
   } else {
+    # Create any missing partitions before inserting. Skipping this would make
+    # the insert fail with "no partition of relation found for row" once the
+    # table has been declared as partitioned in the schema.
+    if (!is.null(env$partitionBy)) {
+      ensurePartitionsForChunk(
+        connection = connection,
+        schema = env$schema,
+        tableName = env$tableName,
+        partitionBy = env$partitionBy,
+        subPartitionBy = env$subPartitionBy,
+        chunk = chunk,
+        partitionRangeSize = env$partitionRangeSize
+      )
+    }
+
     insertTableStatus <- tryCatch(expr = {
       if (!is.null(pythonConnection)) {
         tryCatch(
@@ -436,7 +451,8 @@ uploadTable <- function(tableName,
                         forceOverWriteOfSpecifications,
                         purgeSiteDataBeforeUploading,
                         warnOnMissingTable,
-                        pythonConnection) {
+                        pythonConnection,
+                        partitionSpecification = NULL) {
   csvFileName <- paste0(tableName, ".csv")
   specifications <- specifications |>
     dplyr::filter(.data$tableName == !!tableName)
@@ -458,6 +474,22 @@ uploadTable <- function(tableName,
     env$specTableName <- tableName
     env$primaryKey <- primaryKey
     env$purgeSiteDataBeforeUploading <- purgeSiteDataBeforeUploading
+    # Partitioning is only acted on for PostgreSQL; other platforms ignore it.
+    env$partitionBy <- NULL
+    env$subPartitionBy <- NULL
+    env$partitionRangeSize <- NULL
+    if (!is.null(partitionSpecification) &&
+      tableName %in% names(partitionSpecification)) {
+      env$partitionBy <- partitionSpecification[[tableName]]$partition_by
+      env$subPartitionBy <- partitionSpecification[[tableName]]$sub_partition_by
+      env$partitionRangeSize <- partitionSpecification[[tableName]]$partition_range_size
+    }
+    if (!is.null(env$partitionBy) &&
+      DatabaseConnector::dbms(connection) != "postgresql") {
+      env$partitionBy <- NULL
+      env$subPartitionBy <- NULL
+      env$partitionRangeSize <- NULL
+    }
     if (purgeSiteDataBeforeUploading && "database_id" %in% primaryKey) {
       type <- specifications |>
         dplyr::filter(.data$columnName == "database_id") |>
@@ -566,6 +598,23 @@ uploadTable <- function(tableName,
 #'                              Use with care. If interactive this will require further input.
 #' @param specifications A tibble data frame object with specifications.
 #' @param warnOnMissingTable Boolean, print a warning if a table file is missing.
+#' @param validateSchema When TRUE (default) the upload stops if the results
+#'                       schema does not match the data model, for example
+#'                       because it predates a breaking table naming change.
+#'                       Set FALSE only if you know the schema is correct.
+#' @param partitionSpecification (optional) Partition configuration from the
+#'                       schema's platforms block, keyed by table name and
+#'                       holding `partition_by`, `sub_partition_by` and
+#'                       `partition_range_size`. When specifications are loaded
+#'                       from a YAML file this is taken from the specification
+#'                       automatically. Missing PostgreSQL partitions are
+#'                       created during upload.
+#' @param useUploadLedger When TRUE (default) and the results folder contains a
+#'                       \code{manifest.json}, uploads go through
+#'                       \code{\link{ResultsUploadManager}}: files whose checksum is
+#'                       already recorded as complete are skipped, and the inserted
+#'                       row count is validated against the manifest. Without a
+#'                       manifest the original behaviour is used unchanged.
 #'
 #' @export
 uploadResults <- function(connection = NULL,
@@ -579,6 +628,9 @@ uploadResults <- function(connection = NULL,
                           runCheckAndFixCommands = FALSE,
                           warnOnMissingTable = TRUE,
                           purgeDataModel = FALSE,
+                          useUploadLedger = TRUE,
+                          partitionSpecification = NULL,
+                          validateSchema = TRUE,
                           specifications) {
   if (is.null(connection)) {
     if (!is.null(connectionDetails)) {
@@ -595,6 +647,24 @@ uploadResults <- function(connection = NULL,
 
   # Check specifications for required columns
   assertSpecificationColumns(colnames(specifications))
+
+  # Partitioning is declared in the schema's platforms block. When the
+  # specification was loaded from a YAML file the caller can pass the parsed
+  # platforms configuration so that missing partitions are created on demand.
+  if (is.null(partitionSpecification) && "platformPartitions" %in% names(attributes(specifications))) {
+    partitionSpecification <- attr(specifications, "platformPartitions")
+  }
+
+  # Refuse to write into a schema that does not match this data model, which
+  # would otherwise silently mix old and new tables after a breaking change.
+  if (isTRUE(validateSchema)) {
+    validateResultsSchema(
+      connection = connection,
+      databaseSchema = schema,
+      specifications = specifications,
+      tablePrefix = tablePrefix
+    )
+  }
 
   start <- Sys.time()
 
@@ -615,31 +685,70 @@ uploadResults <- function(connection = NULL,
     ))
   }
 
-  # Retrieve the databaseId from the cdmSourceFile if the file exists
-  # and we're purging site data before uploading. First check to see if the
-  # cdmSourceFile is a relative path and set it to the current resultsFolder
-  if (purgeSiteDataBeforeUploading) {
-    if (!(grepl(pattern = "/", x = databaseIdentifierFile) || grepl(pattern = "\\\\", x = databaseIdentifierFile))) {
-      databaseIdentifierFile <- file.path(resultsFolder, databaseIdentifierFile)
-    }
-    if (file.exists(databaseIdentifierFile)) {
-      database <-
-        readr::read_csv(
-          file = databaseIdentifierFile,
-          col_types = readr::cols()
-        )
-      colnames(database) <-
-        SqlRender::snakeCaseToCamelCase(colnames(database))
-      databaseId <- database$databaseId
-    } else {
-      stop(
-        sprintf(
-          "databaseIdentifierFile %s not found. This file location must be specified when purgeSiteDataBeforeUploading == TRUE",
-          databaseIdentifierFile
-        )
+  # Retrieve the databaseId from the identifier file. This is needed both for
+  # purging site data and for the upload ledger, which is keyed on database_id.
+  resolvedIdentifierFile <- databaseIdentifierFile
+  if (!(grepl(pattern = "/", x = resolvedIdentifierFile) || grepl(pattern = "\\\\", x = resolvedIdentifierFile))) {
+    resolvedIdentifierFile <- file.path(resultsFolder, resolvedIdentifierFile)
+  }
+  if (file.exists(resolvedIdentifierFile)) {
+    database <-
+      readr::read_csv(
+        file = resolvedIdentifierFile,
+        col_types = readr::cols()
+      )
+    colnames(database) <-
+      SqlRender::snakeCaseToCamelCase(colnames(database))
+    databaseId <- database$databaseId
+  } else if (purgeSiteDataBeforeUploading) {
+    stop(
+      sprintf(
+        "databaseIdentifierFile %s not found. This file location must be specified when purgeSiteDataBeforeUploading == TRUE",
+        resolvedIdentifierFile
+      )
+    )
+  } else {
+    databaseId <- NULL
+  }
+  # When the results folder contains a manifest produced by the export manager
+  # use the validated upload path: files are skipped if their checksum is
+  # already recorded as complete, and the inserted row count is checked against
+  # the manifest. Without a manifest the original primary key scan is used.
+  manifestFile <- file.path(resultsFolder, "manifest.json")
+  if (isTRUE(useUploadLedger) && file.exists(manifestFile)) {
+    ParallelLogger::logInfo("Found manifest, using validated upload path")
+
+    uploadManager <- ResultsUploadManager$new(
+      connection = connection,
+      schema = schema,
+      specifications = specifications,
+      tablePrefix = tablePrefix,
+      databaseId = databaseId
+    )
+
+    uploadSummary <- uploadManager$upload(resultsFolder)
+
+    failed <- uploadSummary[uploadSummary$status == "failed", , drop = FALSE]
+    if (nrow(failed) > 0) {
+      failureMessages <- paste0(
+        failed$file, ": ", failed$error,
+        collapse = "\n"
+      )
+      ParallelLogger::logError(
+        nrow(failed), " file(s) failed to upload:\n", failureMessages
+      )
+      warning(
+        nrow(failed), " file(s) failed to upload. See the upload ledger for details:\n",
+        failureMessages,
+        call. = FALSE
       )
     }
+
+    delta <- Sys.time() - start
+    writeLines(paste("Uploading data took", signif(delta, 3), attr(delta, "units")))
+    return(invisible(uploadSummary))
   }
+
   pythonConnection <- NULL
   if (DatabaseConnector::dbms(connection) == "postgresql" && pyPgUploadEnabled()) {
     pythonConnection <- .createPyConnection(connection)
@@ -658,7 +767,8 @@ uploadResults <- function(connection = NULL,
       forceOverWriteOfSpecifications,
       purgeSiteDataBeforeUploading,
       warnOnMissingTable,
-      pythonConnection = pythonConnection
+      pythonConnection = pythonConnection,
+      partitionSpecification = partitionSpecification
     )
 
     if (!is.null(pythonConnection)) {
@@ -935,6 +1045,22 @@ checkSpecificationColumns <- function(columnNames) {
           references = colReferences,
           description = col$description %||% .yamlColDefaults$description
         )
+
+        # Preserve any additional per-column properties so package specific
+        # flags survive the round trip (e.g. CohortDiagnostics'
+        # is_vocabulary_table and never_incremental). Keys are converted from
+        # snake_case to camelCase to match the specification column naming.
+        handledKeys <- c(
+          "name", "type", "primary_key", "nullable", "optional", "required",
+          "min_cell_count", "empty_is_na", "references", "description"
+        )
+        extraKeys <- setdiff(names(col), handledKeys)
+        for (key in extraKeys) {
+          value <- col[[key]]
+          if (is.null(value) || length(value) != 1) next
+          row[[SqlRender::snakeCaseToCamelCase(key)]] <- as.character(value)
+        }
+
         rows[[length(rows) + 1]] <- row
       }
     }
@@ -942,6 +1068,49 @@ checkSpecificationColumns <- function(columnNames) {
 
   spec <- dplyr::bind_rows(rows)
   return(spec)
+}
+
+#' Extract partition configuration from a platforms block
+#' @description
+#' Flattens `platforms.<dbms>.namespace.<ns>.tables.<table>` into a named list
+#' keyed on table name, holding `partition_by` and `sub_partition_by`.
+#' @keywords internal
+#' @noRd
+.platformPartitions <- function(platforms, specification) {
+  if (is.null(platforms) || length(platforms) == 0) {
+    return(NULL)
+  }
+
+  # Namespaces present in the specification
+  namespaces <- unique(specification$namespace)
+  namespaces <- namespaces[!is.na(namespaces)]
+
+  partitions <- list()
+  for (platformName in names(platforms)) {
+    nsList <- platforms[[platformName]]$namespace
+    if (is.null(nsList)) next
+    for (nsName in names(nsList)) {
+      if (!nsName %in% namespaces) next
+      tables <- nsList[[nsName]]$tables
+      if (is.null(tables)) next
+      for (tableName in names(tables)) {
+        spec <- tables[[tableName]]
+        if (is.null(spec$partition_by)) next
+        partitions[[tableName]] <- list(
+          platform = platformName,
+          namespace = nsName,
+          partition_by = spec$partition_by,
+          sub_partition_by = spec$sub_partition_by,
+          partition_range_size = spec$partition_range_size
+        )
+      }
+    }
+  }
+
+  if (length(partitions) == 0) {
+    return(NULL)
+  }
+  return(partitions)
 }
 
 #' Load results data model from YAML file
@@ -993,7 +1162,12 @@ loadResultsDataModelSpecifications <- function(filePath) {
   checkmate::assertFileExists(filePath)
   if (grepl("\\.ya?ml$", filePath, ignore.case = TRUE)) {
     result <- loadResultsDataModelFromYaml(filePath)
-    return(result$specification)
+    spec <- result$specification
+    # Carry the platform partition configuration with the specification so
+    # uploadResults can create missing partitions without further arguments.
+    partitions <- .platformPartitions(result$platforms, spec)
+    attr(spec, "platformPartitions") <- partitions
+    return(spec)
   }
   warning(
     "CSV-based results data model specifications are deprecated. ",

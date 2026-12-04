@@ -195,7 +195,8 @@ QueryNamespace <- R6::R6Class(
     #' @description
     #' add a variable to automatically be replaced in query strings (e.g. @database_schema.@table_name becomes
     #' 'database_schema.table_1'). If the specification data.frame contains a 'namespace' column, table names
-    #' will be registered as '@namespace_tableName' and map to '{tablePrefix}{namespace}_{tableName}'.
+    #' will be registered as `@namespace_tableName` and map to the table name
+    #' `\{tablePrefix\}\{namespace\}_\{tableName\}`.
     #' @param tableSpecification table specification data.frame conforming to column names tableName, columnName, dataType and primaryKey.
     #'                            May optionally include a 'namespace' column for namespace-aware registration.
     #' @param useTablePrefix prefix the results with the tablePrefix (TRUE)

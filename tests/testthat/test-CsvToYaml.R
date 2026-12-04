@@ -72,3 +72,33 @@ test_that("csvToYaml writes primary_key FALSE explicitly for non-key columns", {
   expect_true(isTRUE(columns[[1]]$primary_key))
   expect_true(isFALSE(columns[[2]]$primary_key))
 })
+
+test_that("yaml round trip preserves package specific column properties", {
+  csv <- tempfile(fileext = ".csv")
+  yamlOut <- tempfile(fileext = ".yaml")
+  on.exit(unlink(c(csv, yamlOut)))
+
+  writeLines(
+    paste(
+      "table_name,column_name,data_type,is_required,primary_key,is_vocabulary_table,never_incremental",
+      "concept,concept_id,bigint,Yes,Yes,Yes,No",
+      "concept,concept_name,varchar,Yes,No,Yes,No",
+      "cohort,cohort_id,bigint,Yes,Yes,No,Yes",
+      sep = "\n"
+    ),
+    csv
+  )
+
+  suppressWarnings(csvToYaml(csvFilepath = csv, yamlOutputPath = yamlOut, namespace = "cd"))
+  spec <- suppressWarnings(loadResultsDataModelSpecifications(yamlOut))
+
+  expect_true("isVocabularyTable" %in% colnames(spec))
+  expect_true("neverIncremental" %in% colnames(spec))
+  expect_equal(nrow(spec), 3)
+
+  vocabTables <- unique(spec$tableName[tolower(spec$isVocabularyTable) == "yes"])
+  expect_equal(vocabTables, "concept")
+
+  neverTables <- unique(spec$tableName[tolower(spec$neverIncremental) == "yes"])
+  expect_equal(neverTables, "cohort")
+})
