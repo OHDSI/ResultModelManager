@@ -16,6 +16,9 @@ uploadResults(
   runCheckAndFixCommands = FALSE,
   warnOnMissingTable = TRUE,
   purgeDataModel = FALSE,
+  useUploadLedger = TRUE,
+  partitionSpecification = NULL,
+  validateSchema = TRUE,
   specifications
 )
 }
@@ -58,6 +61,26 @@ relying on this option to try and fix it during upload.}
 
 \item{purgeDataModel}{This function will purge all data from the tables in the specification prior to upload.
 Use with care. If interactive this will require further input.}
+
+\item{useUploadLedger}{When TRUE (default) and the results folder contains a
+\code{manifest.json}, uploads go through
+\code{\link{ResultsUploadManager}}: files whose checksum is
+already recorded as complete are skipped, and the inserted
+row count is validated against the manifest. Without a
+manifest the original behaviour is used unchanged.}
+
+\item{partitionSpecification}{(optional) Partition configuration from the
+schema's platforms block, keyed by table name and
+holding \code{partition_by}, \code{sub_partition_by} and
+\code{partition_range_size}. When specifications are loaded
+from a YAML file this is taken from the specification
+automatically. Missing PostgreSQL partitions are
+created during upload.}
+
+\item{validateSchema}{When TRUE (default) the upload stops if the results
+schema does not match the data model, for example
+because it predates a breaking table naming change.
+Set FALSE only if you know the schema is correct.}
 
 \item{specifications}{A tibble data frame object with specifications.}
 }

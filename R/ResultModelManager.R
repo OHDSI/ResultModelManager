@@ -20,6 +20,8 @@
 #' @import DatabaseConnector
 #' @import R6
 #' @importFrom rlang .data
+#' @importFrom rlang "%||%"
+#' @importFrom jsonlite toJSON fromJSON
 NULL
 
 # Add custom assertions

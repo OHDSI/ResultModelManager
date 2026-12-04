@@ -13,6 +13,18 @@ test_that("regexp pattern works", {
 
 
 test_that("Migrations manager runs in package mode", {
+  # The package-mode migrations resolve through system.file(), which points at
+  # the *installed* package. When developing with pkgload::load_all() against an
+  # older installed copy the shipped migrations will not match this source tree,
+  # so only assert the exact set when the installed copy matches.
+  installedMigrations <- list.files(
+    system.file("sql", "sql_server", "migrations", package = "ResultModelManager")
+  )
+  expectedMigration <- "Migration_1-CreateUploadLedger.sql"
+  if (!expectedMigration %in% installedMigrations) {
+    testthat::skip("Installed ResultModelManager does not contain the current migrations")
+  }
+
   unlink(sqliteFile)
   on.exit(unlink(sqliteFile))
   manager <- DataMigrationManager$new(
@@ -23,7 +35,7 @@ test_that("Migrations manager runs in package mode", {
     packageName = "ResultModelManager"
   )
   expect_true(manager$check())
-  checkmate::expect_data_frame(manager$getStatus(), nrows = 2)
+  checkmate::expect_data_frame(manager$getStatus(), nrows = 1)
   expect_false(all(manager$getStatus()$executed))
   manager$executeMigrations()
   manager$closeConnection()
@@ -31,7 +43,7 @@ test_that("Migrations manager runs in package mode", {
   connection <- DatabaseConnector::connect(connectionDetails)
   on.exit(DatabaseConnector::disconnect(connection), add = TRUE)
   migrations <- DatabaseConnector::renderTranslateQuerySql(connection, "SELECT * FROM migration")
-  checkmate::expect_data_frame(migrations, nrows = 2)
+  checkmate::expect_data_frame(migrations, nrows = 1)
 
   manager <- DataMigrationManager$new(
     connectionDetails = connectionDetails,
@@ -41,7 +53,7 @@ test_that("Migrations manager runs in package mode", {
     packageName = "ResultModelManager"
   )
 
-  checkmate::expect_data_frame(manager$getStatus(), nrows = 2)
+  checkmate::expect_data_frame(manager$getStatus(), nrows = 1)
   expect_true(all(manager$getStatus()$executed))
   manager$closeConnection()
 })

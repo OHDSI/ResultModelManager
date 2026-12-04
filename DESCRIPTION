@@ -1,6 +1,6 @@
 Package: ResultModelManager
 Title: Result Model Manager
-Version: 0.6.2
+Version: 1.0.0
 Authors@R:
     person("Jamie", "Gilbert", , "gilbert@ohdsi.org", role = c("aut", "cre"))
 Description: Database data model management utilities for R packages in the Observational Health Data Sciences and
@@ -12,7 +12,6 @@ License: Apache License (== 2.0)
 Encoding: UTF-8
 VignetteBuilder: knitr
 Roxygen: list(markdown = TRUE)
-RoxygenNote: 7.3.2
 Depends:
   R (>= 4.1.0),
   R6,
@@ -30,7 +29,10 @@ Imports:
   rlang,
   lubridate,
   fastmap,
-  withr
+  withr,
+  yaml,
+  digest,
+  jsonlite
 Suggests:
   testthat (>= 3.0.0),
   RSQLite,
@@ -45,3 +47,4 @@ Suggests:
   rJava,
   reticulate
 Config/testthat/edition: 3
+Config/roxygen2/version: 8.1.1
