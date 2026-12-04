@@ -598,6 +598,13 @@ uploadTable <- function(tableName,
 #'                              Use with care. If interactive this will require further input.
 #' @param specifications A tibble data frame object with specifications.
 #' @param warnOnMissingTable Boolean, print a warning if a table file is missing.
+#' @param partitionSpecification (optional) Partition configuration from the
+#'                       schema's platforms block, keyed by table name and
+#'                       holding `partition_by`, `sub_partition_by` and
+#'                       `partition_range_size`. When specifications are loaded
+#'                       from a YAML file this is taken from the specification
+#'                       automatically. Missing PostgreSQL partitions are
+#'                       created during upload.
 #' @param useUploadLedger When TRUE (default) and the results folder contains a
 #'                       \code{manifest.json}, uploads go through
 #'                       \code{\link{ResultsUploadManager}}: files whose checksum is

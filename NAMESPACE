@@ -6,9 +6,9 @@ export(PooledConnectionHandler)
 export(QueryNamespace)
 export(ResultExportManager)
 export(ResultsUploadManager)
-export(createResultsUploadManager)
 export(createQueryNamespace)
 export(createResultExportManager)
+export(createResultsUploadManager)
 export(csvToYaml)
 export(deleteAllRowsForDatabaseId)
 export(deleteAllRowsForPrimaryKey)
@@ -18,7 +18,6 @@ export(ensureLedgerTable)
 export(ensurePartition)
 export(ensurePartitionsForChunk)
 export(generateSqlSchema)
-export(parsePartitionDefinition)
 export(grantTablePermissions)
 export(install_psycopg2)
 export(loadResultsDataModelFromYaml)
@@ -30,5 +29,11 @@ export(unzipResults)
 export(uploadResults)
 import(DatabaseConnector)
 import(R6)
-importFrom(rlang,.data)
-importFrom(rlang,"%||%")
+importFrom(jsonlite,
+  fromJSON,
+  toJSON
+)
+importFrom(rlang,
+  "%||%",
+  .data
+)

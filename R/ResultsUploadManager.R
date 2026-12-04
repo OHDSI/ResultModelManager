@@ -14,6 +14,34 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+#' Coerce a database value to integer
+#' @description
+#' BIGINT columns come back from different drivers as numeric, integer, or raw
+#' bytes. This normalises them so comparisons behave consistently.
+#' @keywords internal
+#' @noRd
+.asLedgerInt <- function(value) {
+  if (is.null(value) || length(value) == 0) {
+    return(NA_integer_)
+  }
+  value <- value[1]
+  if (is.na(value)) {
+    return(NA_integer_)
+  }
+  if (is.raw(value)) {
+    # Some drivers return an 8 byte big endian integer
+    if (length(value) != 8) {
+      return(NA_integer_)
+    }
+    unsigned <- sum(as.numeric(value) * 256^(7:0))
+    if (unsigned > .Machine$integer.max) {
+      return(NA_integer_)
+    }
+    return(as.integer(unsigned))
+  }
+  suppressWarnings(as.integer(value))
+}
+
 #' Results Upload Manager
 #' @export
 #' @description
@@ -232,7 +260,9 @@ ResultsUploadManager <- R6::R6Class(
                                  errorMessage = NA_character_) {
       status <- normalizeUploadStatus(status)
       existing <- private$getLedgerEntry(databaseId, tableName, checksum)
-      now <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+      # POSIXct rather than a string: PostgreSQL rejects a character value
+      # bound to a TIMESTAMP column, whereas SQLite silently accepts it.
+      now <- as.POSIXct(Sys.time(), tz = "UTC")
 
       if (is.null(existing)) {
         entry <- data.frame(
@@ -245,7 +275,7 @@ ResultsUploadManager <- R6::R6Class(
           status = status,
           error_message = as.character(errorMessage),
           started_at = now,
-          uploaded_at = if (identical(status, .uploadStatusCompleted)) now else NA_character_,
+          uploaded_at = if (identical(status, .uploadStatusCompleted)) now else as.POSIXct(NA, tz = "UTC"),
           stringsAsFactors = FALSE
         )
         DatabaseConnector::insertTable(
@@ -261,7 +291,7 @@ ResultsUploadManager <- R6::R6Class(
       } else {
         uploadedAt <- NA_character_
         if (identical(status, .uploadStatusCompleted)) {
-          uploadedAt <- now
+          uploadedAt <- format(now, "%Y-%m-%d %H:%M:%S")
         } else if (!is.null(existing$uploaded_at) && !is.na(existing$uploaded_at[1])) {
           uploadedAt <- as.character(existing$uploaded_at[1])
         }
@@ -273,7 +303,7 @@ ResultsUploadManager <- R6::R6Class(
                   row_count_actual = @row_count_actual,
                   status = '@status',
                   error_message = '@error_message',
-                  uploaded_at = '@uploaded_at'
+                  uploaded_at = @uploaded_at
             WHERE database_id = '@database_id'
               AND table_name = '@table_name'
               AND checksum = '@checksum';",
@@ -285,7 +315,9 @@ ResultsUploadManager <- R6::R6Class(
           row_count_actual = ifelse(is.na(rowCountActual), "NULL", rowCountActual),
           status = status,
           error_message = ifelse(is.na(errorMessage), "", gsub("'", "''", errorMessage)),
-          uploaded_at = ifelse(is.na(uploadedAt), "", uploadedAt),
+          uploaded_at = ifelse(
+            is.na(uploadedAt), "NULL", paste0("'", uploadedAt, "'")
+          ),
           database_id = databaseId,
           table_name = tableName,
           checksum = checksum
@@ -448,7 +480,7 @@ ResultsUploadManager <- R6::R6Class(
       if (is.na(rowCountExpected)) {
         return(TRUE)
       }
-      actual <- suppressWarnings(as.integer(entry$row_count_actual[1]))
+      actual <- .asLedgerInt(entry$row_count_actual)
       if (is.na(actual)) {
         return(FALSE)
       }
@@ -583,7 +615,7 @@ ResultsUploadManager <- R6::R6Class(
         private$processFile(
           file = entry$file_name,
           checksum = entry$checksum,
-          rowCountExpected = suppressWarnings(as.integer(entry$row_count_expected)),
+          rowCountExpected = .asLedgerInt(entry$row_count_expected),
           force = TRUE,
           statusOnly = FALSE
         )
